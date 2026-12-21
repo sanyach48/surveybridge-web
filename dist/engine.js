@@ -1,11 +1,64 @@
 /* SurveyBridge browser engine. Does not send files or answers over the network. */
 const BrowserEngine=(()=>{
- let raw=[],headers=[];
+ let raw=[],headers=[],lines=[];
  const dateModes=['date','datetime','time','duration'];
  const epoch=Date.UTC(1582,9,14);
  const text=x=>x===null||x===undefined||String(x).trim()===''?'':String(x);
  const num=x=>x===null||x===undefined||String(x).trim()===''?null:(Number.isFinite(Number(String(x).replace(',','.')))?Number(String(x).replace(',','.')):null);
  const norm=(x,trim)=>trim?text(x).trim():text(x);
+ function defaultMapping(answers, rank=false){
+  const codes=new Map();
+  return Object.fromEntries(answers.map(answer=>{
+   const key=norm(answer,true);
+   if(!codes.has(key))codes.set(key,rank?parseInt(key,10):codes.size+1);
+   return [answer,codes.get(key)];
+  }));
+ }
+ function seriesMappings(source, targets, trim){
+  const dictionary=new Map(), reserved=new Set();
+  for(const [answer,value] of Object.entries(source.mapping)){
+   const key=norm(answer,trim),code=num(value);
+   if(!key||code===null)continue;
+   if(dictionary.has(key)&&dictionary.get(key)!==code)throw Error(`Укажите один код для «${key}» в переменной ${source.name}.`);
+   dictionary.set(key,code);
+   reserved.add(code);
+  }
+  const candidates=new Map();
+  for(const c of [source,...targets]){
+   for(const value of c.missing_codes||[])if(num(value)!==null)reserved.add(num(value));
+   const blank=num(c.blank==='zero'?0:c.blank);
+   if(blank!==null)reserved.add(blank);
+   for(const answer of new Set([...Object.keys(c.frequencies),...Object.keys(c.mapping)])){
+    const key=norm(answer,trim);
+    if(!key||dictionary.has(key))continue;
+    if(!candidates.has(key))candidates.set(key,new Set());
+    const code=Object.hasOwn(c.mapping,answer)?num(c.mapping[answer]):null;
+    if(code!==null)candidates.get(key).add(code);
+   }
+  }
+  // Keep the existing code when every available assignment agrees and it is free.
+  for(const [key,codes] of candidates){
+   const code=codes.values().next().value;
+   if(codes.size===1&&!reserved.has(code)){
+    dictionary.set(key,code);
+    reserved.add(code);
+   }
+  }
+  let next=1;
+  for(const key of candidates.keys()){
+   if(dictionary.has(key))continue;
+   while(reserved.has(next))next++;
+   dictionary.set(key,next++);
+  }
+  return [source,...targets].map(c=>{
+   // Keep exact original spellings for compatibility with the trim toggle.
+   const answers=new Set([...Object.keys(c.frequencies),...Object.keys(c.mapping)]);
+   const entries=[...answers].filter(v=>norm(v,trim)).map(v=>[v,dictionary.get(norm(v,trim))]);
+   const present=new Set(entries.map(([v])=>norm(v,trim)));
+   for(const [v,code] of dictionary)if(!present.has(v))entries.push([v,code]);
+   return Object.fromEntries(entries);
+  });
+ }
  function parseDate(s,c){
   if(c.mode==='duration'){
    const m=String(s).trim().match(/^(-?)(\d+):(\d{2})(?::(\d{2}))?$/);
@@ -26,7 +79,8 @@ const BrowserEngine=(()=>{
  }
  function load(p){
   if(p.reference)throw Error('Образец SAV не поддерживается в браузерной версии. Используйте JSON-настройки.');
-  const bytes=Uint8Array.from(atob(p.data),c=>c.charCodeAt(0));let rows,sheets=[];
+  const bytes=Uint8Array.from(atob(p.data),c=>c.charCodeAt(0));let rows,sheets=[],offset=p.header??0;
+  if(!Number.isInteger(offset)||offset<0||!Number.isInteger(p.sheet??0)||(p.sheet??0)<0)throw Error("Проверьте номер листа и строки заголовков.");
   if(bytes.byteLength>20*1024*1024)throw Error('Размер файла превышает 20 МБ.');
   if(p.name.toLowerCase().endsWith('.md')){
    rows=new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/,'').split(/\r?\n/).map(l=>l.trim()).filter(l=>l.startsWith('|')).map(l=>l.slice(1,-1).split(/(?<!\\)\|/).map(v=>v.replace(/\\\|/g,'|')));
@@ -36,23 +90,51 @@ const BrowserEngine=(()=>{
    const sh=book.Sheets[sheets[p.sheet||0]];if(!sh)throw Error('Нет листа с таким номером.');
    const range=XLSX.utils.decode_range(sh['!ref']||'A1');
    if(range.e.c>=2000||range.e.r>=50000||(range.e.c+1)*(range.e.r+1)>2000000)throw Error('Слишком большая таблица: максимум 50 000 строк, 2000 столбцов и 2 млн ячеек.');
-   rows=XLSX.utils.sheet_to_json(sh,{header:1,raw:true,defval:'',blankrows:false});rows=rows.slice(p.header||0);
+   if(offset>range.e.r)throw Error('Строка заголовков за пределами листа.');
+   for(const key of Object.keys(sh)){
+    const cell=sh[key];
+    if(cell?.t==='n' && /^0\d+$/.test(cell.w||'') && Number(cell.w)===cell.v)sh[key]={t:'s',v:cell.w};
+   }
+   range.s.r=offset;
+   rows=XLSX.utils.sheet_to_json(sh,{header:1,range,raw:true,defval:'',blankrows:true});
    rows=rows.map(r=>r.map(v=>v instanceof Date?v.toISOString().slice(0,19).replace('T',' '):text(v)));
   }
   if(rows.length<2)throw Error('В таблице нет респондентов.');
+  if(!rows[0].some(text))throw Error('Строка заголовков пуста. Проверьте её номер.');
+  const positions=[];
+  rows=rows.filter((r,i)=>{if(!i)return true;if(!r.some(text))return false;positions.push(offset+i+1);return true});
+  if(rows.length<2)throw Error('Нет заполненных анкет.');
   const width=rows[0].length;if(rows.some(r=>r.length>width))throw Error('Есть данные за пределами заголовков. Проверьте строку заголовков.');
   if(width>2000||rows.length>50000||width*rows.length>2000000)throw Error('Таблица превышает допустимый объём.');
-  headers=rows[0].map((v,i)=>text(v)||'Столбец '+(i+1));raw=rows.slice(1).map(r=>Array.from({length:width},(_,i)=>text(r[i])));
+  lines=positions;headers=rows[0].map((v,i)=>text(v)||'Столбец '+(i+1));raw=rows.slice(1).map(r=>Array.from({length:width},(_,i)=>text(r[i])));
   const configs=headers.map((h,j)=>{
    const frequencies=Object.create(null);raw.forEach(r=>{const v=text(r[j]);frequencies[v]=(frequencies[v]||0)+1});const unique=Object.keys(frequencies).filter(Boolean).sort();
    const numeric=unique.length>0&&unique.every(v=>num(v)!==null);let mode=numeric?'number':unique.length>0&&unique.length<=30?'category':'text';
-   const mapping=Object.create(null);if(mode==='category')unique.forEach((v,i)=>mapping[v]=i+1);
-   let group='',measure=numeric?'scale':'nominal';
-   if(h.includes(' / ')&&unique.length===1&&!/другое|other/i.test(h)){mode='checkbox';group=h.split(' / ')[0]}
-   else if(unique.length&&unique.every(v=>/^\d+\s+место$/.test(v))){mode='category';measure='ordinal';unique.forEach(v=>mapping[v]=parseInt(v))}
+   if(unique.some(v=>/^0\d+$/.test(v.trim())||/^\d{16,}$/.test(v.trim()))||/^(id|ид|код респондента|идентификатор)(\s|_|$)/i.test(h.trim()))mode='text';
+   let mapping=mode==='category'?defaultMapping(unique):Object.create(null);
+   let group='',measure=mode==='number'?'scale':'nominal';
+   if(mode!=='text'&&h.includes(' / ')&&unique.length&& (unique.length===1||unique.every(x=>flag(x)!==null))&&!/другое|other/i.test(h)){mode='checkbox';measure='nominal';group=h.split(' / ')[0]}
+   else if(unique.length&&unique.every(v=>/^\d+\s+место$/.test(v.trim()))){mode='category';measure='ordinal';mapping=defaultMapping(unique,true)}
    return {index:j,source:h,name:'q'+(j+1),label:h,include:true,mode,measure,mapping,value_labels:{},blank:'missing',missing_tokens:[],missing_codes:[],reference_missing:[],group,present:1,absent:0,conflicts:[],reference:'',discrepancies:0,frequencies,input_format:'%Y-%m-%d',date_display:'EDATE10',decimals:mode==='number'?2:0};
   });
   return {rows:raw.length,columns:width,configs,notes:['Файл прочитан в браузере. После закрытия вкладки загрузите его снова.'],sheets,reference:false,positional:false};
+ }
+ function flag(v){
+  const k=String(v).trim().toLowerCase();
+  if(['0','нет','no','false','ложь','не выбрано','не выбран','off'].includes(k))return 0;
+  if(['1','да','yes','true','истина','выбрано','выбран','on','x','✓','+'].includes(k))return 1;
+  return null;
+ }
+ function template(p){
+  const configs=p.configs.map(c=>{
+   const keys=['source','index','include','name','label','measure','mode','decimals','group','input_format','date_display','blank','missing_codes','checkboxMode'];
+   if(c.include)keys.push('missing_tokens');
+   if(c.include&&c.mode==='category')keys.push('mapping');
+   if(c.include&&c.mode!=='text')keys.push('value_labels');
+   return Object.fromEntries(keys.map(k=>[k,c[k]]));
+  });
+  const active=new Set(configs.filter(c=>c.include).map(c=>c.name));
+  return {version:5,configs,options:{trim:p.options?.trim!==false},rules:(p.rules||[]).filter(r=>active.has(r.left)&&active.has(r.right))};
  }
  function transform(p){
   const trim=p.options?.trim!==false,configs=p.configs.filter(c=>c.include),seen=new Set(),errors=[],cols=[];
@@ -63,11 +145,30 @@ const BrowserEngine=(()=>{
    const formats={date:['EDATE10','SDATE10','ADATE10','DATE11'],datetime:['DATETIME20','YMDHMS19'],time:['TIME8','TIME5'],duration:['TIME8','DTIME11']};
    if(dateModes.includes(c.mode)&&!formats[c.mode].includes(c.date_display))throw Error('Недопустимый формат даты/времени.');
    if(c.decimals!==undefined&&(!Number.isInteger(+c.decimals)||+c.decimals<0||+c.decimals>15))throw Error('Число десятичных знаков: от 0 до 15.');
+   if(/^(all|and|by|eq|ge|gt|le|lt|ne|not|or|to|with)$/i.test(c.name))errors.push(c.name+': служебное слово SPSS. Измените имя.');
    if(!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(c.name)||seen.has(c.name.toLowerCase()))errors.push(c.name+': имя должно быть уникальным и содержать латинские буквы, цифры или _.');seen.add(c.name.toLowerCase());
    if(!Number.isInteger(c.index)||c.index<0||c.index>=headers.length)throw Error('Некорректный столбец в настройках.');
-   const mapping=new Map();for(const [v,code] of Object.entries(c.mapping||{})){const k=norm(v,trim);if(c.mode==='category'&&mapping.has(k)&&num(mapping.get(k))!==num(code))errors.push(c.name+': после удаления пробелов ответ имеет разные коды.');mapping.set(k,code)}
+   const mapping=new Map(),conflicts=new Set();
+   for(const [v,code] of Object.entries(c.mapping||{})){
+    const k=norm(v,trim);
+    if(c.mode==='category'&&mapping.has(k)&&num(mapping.get(k))!==num(code))conflicts.add(k);
+    mapping.set(k,code);
+   }
+   for(const answer of conflicts)errors.push(`${c.name}: «${answer.slice(0,100)}» имеет разные коды после удаления крайних пробелов. Укажите общий код в редакторе.`);
    const codes=c.missing_codes||[];if(codes.length>3||codes.some(x=>num(x)===null))errors.push(c.name+': укажите до трёх числовых кодов пропуска.');
    const tokens=new Set((c.missing_tokens||[]).map(v=>norm(v,trim)));
+   if(c.mode==='category'){
+    const reverse=new Map();
+    for(const [k,value] of mapping){
+     const n=num(value);if(!k||tokens.has(k)||n===null)continue;
+     if(reverse.has(n)&&reverse.get(n)!==k)errors.push(c.name+': код '+n+' совпадает у «'+reverse.get(n)+'» и «'+k+'». Задайте разные коды.');
+     reverse.set(n,k);
+    }
+   }
+   if(c.mode==='checkbox'&&c.checkboxMode!=='filled'){
+    const answers=Object.keys(c.frequencies).map(x=>norm(x,trim)).filter(x=>x&&!tokens.has(x));
+    if(new Set(answers).size>1&&answers.some(x=>flag(x)===null))errors.push(c.name+': неоднозначные отметки. Уточните правило выбора.');
+   }
    const values=raw.map((r,i)=>{
     const x=norm(r[c.index],trim);if(tokens.has(x))return c.mode==='text'?'':null;
     if(x===''){
@@ -76,12 +177,12 @@ const BrowserEngine=(()=>{
      return c.blank==='zero'?0:c.blank==='missing'?null:num(c.blank);
     }
     if(c.mode==='text')return x;
-    if(c.mode==='checkbox')return 1;
-    if(dateModes.includes(c.mode)){try{return parseDate(x,c)}catch(e){errors.push(`${c.name}, строка ${i+1}: дата/время не соответствует формату`);return null}}
-    const v=c.mode==='number'?num(x):num(mapping.get(x));if(v===null)errors.push(`${c.name}, строка ${i+1}: ${c.mode==='number'?'не число':'нет кода для «'+x.slice(0,40)+'»'}`);return v;
+    if(c.mode==='checkbox')return c.checkboxMode==='filled'?1:(flag(x)??1);
+    if(dateModes.includes(c.mode)){try{return parseDate(x,c)}catch(e){errors.push(`${c.name}, строка ${lines[i]}: дата/время не соответствует формату`);return null}}
+    const v=c.mode==='number'?num(x):num(mapping.get(x));if(v===null)errors.push(`${c.name}, строка ${lines[i]}: ${c.mode==='number'?'не число':'нет кода для «'+x.slice(0,40)+'»'}`);return v;
    });
    const labels=Object.create(null);if(c.mode!=='text')for(const [k,v] of Object.entries(c.value_labels||{}))if(num(k)!==null)labels[String(num(k))]=v;
-   if(c.mode==='category')for(const [v,code] of mapping){if(num(code)!==null&&labels[String(num(code))]===undefined)labels[String(num(code))]=norm(v,trim)}
+   if(c.mode==='category')for(const [v,code] of mapping){if(!tokens.has(v)&&num(code)!==null&&labels[String(num(code))]===undefined)labels[String(num(code))]=norm(v,trim)}
    if(c.mode==='checkbox'){labels['0']='Не выбрано';labels['1']='Выбрано'}
    for(const k of Object.keys(labels))labels[k]=norm(labels[k],trim);
    cols.push({c,values,labels,label:norm(c.label,trim),missing:codes.map(num)});
@@ -104,7 +205,7 @@ const BrowserEngine=(()=>{
  function selection(p,d){if(!p.selected?.length)throw Error('Выберите переменные.');return p.selected.map(n=>{const c=d.cols.find(c=>c.c.name===n);if(!c)throw Error('Переменная исключена или переименована: '+n);return c})}
  function checks(p){
   const d=transform(p),rows=[];
-  const issue=(i,kind,n,v,reason)=>rows.push([i+1,text(raw[i][0]),kind,n,v,reason]);
+  const issue=(i,kind,n,v,reason)=>rows.push([lines[i],text(raw[i][0]),kind,n,v,reason]);
   if(p.kind==='range'){
    const lo=num(p.min),hi=num(p.max);if(lo===null||hi===null||lo>hi)throw Error('Укажите корректный диапазон.');
    for(const col of selection(p,d)){if(col.c.mode==='text')throw Error('Для диапазона нужны числовые переменные.');col.values.forEach((v,i)=>{if(!missing(col,v)&&(v<lo||v>hi))issue(i,'Диапазон',col.c.name,v,`Вне [${lo}; ${hi}]`)})}
@@ -127,7 +228,10 @@ const BrowserEngine=(()=>{
   if(p.two_way){
    if(cols.length!==2||cols[0]===cols[1])throw Error('Выберите два разных вопроса.');let [a,b]=cols;if(p.transpose)[a,b]=[b,a];
    const valid=Array.from({length:d.count},(_,i)=>i).filter(i=>!missing(a,a.values[i])&&!missing(b,b.values[i]));const av=ordered(valid.map(i=>a.values[i])),bv=ordered(valid.map(i=>b.values[i]));
-   const matrix=av.map(x=>bv.map(y=>valid.filter(i=>a.values[i]===x&&b.values[i]===y).length)),rt=matrix.map(r=>r.reduce((a,b)=>a+b,0)),ct=bv.map((_,j)=>matrix.reduce((s,r)=>s+r[j],0)),basis=p.basis||'count';
+   if(av.length*bv.length>250000||bv.length>1000)throw Error('Слишком много сочетаний. Выберите вопросы с меньшим числом вариантов.');
+   const xIndex=new Map(av.map((v,i)=>[v,i])),yIndex=new Map(bv.map((v,i)=>[v,i]));
+   const matrix=av.map(()=>bv.map(()=>0));for(const i of valid)matrix[xIndex.get(a.values[i])][yIndex.get(b.values[i])]++;
+   const rt=matrix.map(r=>r.reduce((a,b)=>a+b,0)),ct=bv.map((_,j)=>matrix.reduce((s,r)=>s+r[j],0)),basis=p.basis||'count';
    const cell=(n,den)=>basis==='count'?n:pct(n,den);
    const rows=av.map((x,i)=>[display(a,x),...bv.map((_,j)=>cell(matrix[i][j],basis==='row'?rt[i]:basis==='column'?ct[j]:valid.length)),cell(rt[i],basis==='row'?rt[i]:valid.length)]);
    rows.push(['Всего',...ct.map(n=>cell(n,basis==='column'?n:valid.length)),cell(valid.length,valid.length)]);
@@ -137,7 +241,8 @@ const BrowserEngine=(()=>{
    for(const col of cols){
     const valid=col.values.filter(v=>!missing(col,v)).length;const values=ordered([...col.values.filter(v=>v!==null&&v!==''),...Object.keys(col.labels).map(v=>col.c.mode==='text'?v:num(v)).filter(v=>v!==null)]);
     function row(label,n,miss=false,total=false){const v={percent:pct(n,d.count),valid:miss?null:total?(valid?100:null):pct(n,valid),count:n};return [label,...fields.map(f=>v[f])]}
-    const rows=values.map(v=>row(String(display(col,v))+(missing(col,v)?' [пропуск]':''),col.values.filter(x=>x===v).length,missing(col,v)));
+    const freq=new Map();for(const v of col.values)freq.set(v,(freq.get(v)||0)+1);
+    const rows=values.map(v=>row(String(display(col,v))+(missing(col,v)?' [пропуск]':''),freq.get(v)||0,missing(col,v)));
     const empty=col.values.filter(v=>v===null||v==='').length;if(empty)rows.push(row('Системный пропуск / пусто',empty,true));rows.push(row('Всего',d.count,false,true));
     tables.push({title:col.label,columns:['Вопрос / вариант ответа',...fields.map(f=>({percent:'% ответов',valid:'% валидных ответов',count:'Количество людей'}[f]))],rows,note:`Всего респондентов: ${d.count}. Валидных: ${valid}. % ответов — от всех; % валидных — без пропусков. Без весов.`});
    }
@@ -178,7 +283,7 @@ const BrowserEngine=(()=>{
   const importRows=rows.map(r=>r.map((v,j)=>d.cols[j].c.mode==='text'?'~'+(v||''):v));
   XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([names,...importRows]),'SPSS_Import');
   const zip=new ExportLib.JSZip();zip.file('survey.xlsx',XLSX.write(book,{bookType:'xlsx',type:'array',compression:true}));zip.file('import.sps',spss(p,d));
-  zip.file('template.json',JSON.stringify({version:4,configs:p.configs,options:p.options,rules:p.rules||[]},null,2));
+  zip.file('template.json',JSON.stringify(template(p),null,2));
   zip.file('dictionary.json',JSON.stringify(d.cols.map(c=>({name:c.c.name,label:c.label,mode:c.c.mode,measure:c.c.measure,values:c.labels,missing:c.missing})),null,2));
   zip.file('ПРОЧИТАЙТЕ.txt','1. Распакуйте весь комплект в C:\\SurveyBridge. Или измените строку CD в import.sps на вашу папку.\r\n2. Откройте import.sps в SPSS с поддержкой Unicode и выполните все команды.\r\n3. Будет создан survey.sav.\r\n\r\nЛист Data в Excel содержит подготовленные значения. Служебный лист SPSS_Import содержит маркер ~ перед текстом; команды удаляют маркер. Это сохраняет String, ведущие нули и пустые текстовые ячейки при импорте. Не редактируйте служебный лист вручную. Даты хранятся числом секунд SPSS; формат задаётся командами.\r\nПрямой SAV в браузере не создаётся. Анкета обработана на вашем устройстве.\r\n');
   return zip.generateAsync({type:'blob',compression:'DEFLATE'});
@@ -187,5 +292,5 @@ const BrowserEngine=(()=>{
   let data;if(path==='/load')data=load(p);else if(path==='/preview')data=preview(p);else if(path==='/checks')data=checks(p);else if(path==='/distributions')data=distributions(p);else if(path==='/distributions-export')return {json:async()=>null,blob:async()=>reportFile(distributions(p),p.format)};else if(path==='/export')return {json:async()=>null,blob:async()=>exportData(p)};else throw Error('Неизвестная операция.');
   return {json:async()=>data,blob:async()=>new Blob([JSON.stringify(data)])};
  }
- return {route,load,transform,preview,checks,distributions,reportFile,exportData,parseDate,spss};
+ return {template,route,load,transform,preview,checks,distributions,reportFile,exportData,parseDate,spss,defaultMapping,seriesMappings};
 })();

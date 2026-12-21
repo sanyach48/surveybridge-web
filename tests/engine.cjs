@@ -4,6 +4,49 @@ for(const file of ['vendor/xlsx.full.min.js','vendor/export-libs.js','engine.js'
 const E=vm.runInContext('BrowserEngine',ctx),X=ctx.XLSX;
 function load(text){return E.load({name:'test.md',data:Buffer.from(text).toString('base64')}).configs}
 async function run(){
+ function excel(rows,header=0){
+  const b=X.utils.book_new(),sh=X.utils.aoa_to_sheet(rows);
+  X.utils.book_append_sheet(b,sh,'Data');
+  return E.load({data:X.write(b,{type:'base64',bookType:'xlsx'}),name:'audit.xlsx',header});
+ }
+ const data=excel([['Title'],[],['ID','Use / A','Use / B','Choice','Open','Excluded'],['001',0,1,'Yes','private text','secret 1'],[],['002',1,0,'No','other','secret 2']],2);
+ assert.equal(data.rows,2);assert.equal(data.configs[0].source,'ID');
+ const [,a,b,c,d,e]=data.configs;
+ assert.equal(a.mode,'checkbox');assert.equal(b.mode,'checkbox');
+ const pair=E.preview({...data,codes:true}).rows;
+ assert.deepEqual(Array.from(pair[0].slice(0,3)),['001',0,1]);
+ assert.equal(E.checks({...data,kind:'range',min:0,max:0,selected:['q2']}).rows[0][0],6);
+ c.mapping.Yes=5;c.mapping.No=5;assert.throws(()=>E.transform(data),/совпадает/);c.mapping.No=2;
+ e.include=false;d.mode='text';
+ const archive=await ctx.ExportLib.JSZip.loadAsync(await (await E.exportData(data)).arrayBuffer());
+ const settings=await archive.file('template.json').async('string');
+ assert(!/private text|secret 1|secret 2|frequencies/.test(settings));
+ assert(JSON.parse(settings).configs[3].mapping.Yes===5);
+ const exclusive=X.read(await archive.file('survey.xlsx').async('uint8array'),{type:'array'});
+ assert.equal(exclusive.Sheets.Data.F2,undefined);
+ assert.equal(exclusive.Sheets.Data.A2.v,'001');assert.equal(exclusive.Sheets.Data.B2.v,0);
+ assert.equal(E.preview(excel([['Use / Test'],[0],[0]])).rows[0][0],'Не выбрано');
+ assert.equal(E.preview(excel([['Use / Test'],['Нет'],['Да']])).rows[0][0],'Не выбрано');
+ assert.throws(()=>excel([['first'],[],['data']],1),/пуста/);
+ console.log('PASS: Excel physical rows, zeros, checkbox flags, ID, duplicate codes and private template.');
+
+ const whitespace=load('|Q|\n|---|\n|Yes |\n| Yes|\n|No|');
+ assert.equal(whitespace[0].mapping['Yes '],whitespace[0].mapping[' Yes']);
+ assert.doesNotThrow(()=>E.transform({configs:whitespace}));
+ whitespace[0].mapping[' Yes']=99;
+ assert.throws(()=>E.transform({configs:whitespace}),/«Yes» имеет разные коды/);
+ assert.doesNotThrow(()=>E.transform({configs:whitespace,options:{trim:false}}));
+
+ const series=load('|First|Second|Third|\n|---|---|---|\n|Agree| Agree |Disagree|\n|Neutral|Disagree|Disagree|');
+ series[0].mapping.Agree=4;
+ series[0].mapping.Neutral=3;
+ series[1].mapping.Disagree=4;
+ const mappings=E.seriesMappings(series[0],series.slice(1),true);
+ assert.deepEqual(Array.from(mappings,m=>[m.Agree??m[' Agree '],m.Neutral,m.Disagree]),[[4,3,1],[4,3,1],[4,3,1]]);
+ const transformed=E.transform({configs:series.map((c,i)=>({...c,mapping:mappings[i]}))});
+ assert.equal(transformed.cols[0].labels[1],'Disagree');
+ assert.deepEqual(Array.from(transformed.cols[0].values),[4,3]);
+ assert.deepEqual(Array.from(transformed.cols[2].values),[1,1]);
  const cfg=load('|ID|Q1|Q2|Q3|Text|Date|Clock|Duration|\n|---|---|---|---|---|---|---|---|\n|a|1|1|1|  001  |29.02.2024|13:45|27:30:00|\n|b|2|1|2|002|01.03.2024|00:00|00:01:00|\n|c|999|2|2|hello|02.03.2024|23:59|00:00:00|\n|d||2|2||03.03.2024|12:00|01:00:00|');
  for(const i of [1,2,3])Object.assign(cfg[i],{mode:'number',missing_codes:[999]});
  Object.assign(cfg[4],{mode:'text',label:' Text ',value_labels:{'001':'WRONG'}});
