@@ -1,4 +1,4 @@
-# SurveyBridge Web 1.2.0
+# SurveyBridge Web 1.2.1
 
 [Открыть SurveyBridge](https://surveybridge-browser-20261101.sanyach48.chatgpt.site/)
 
