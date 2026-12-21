@@ -41,6 +41,7 @@ function changeMode(c){c.blank='missing';if(['text','checkbox'].includes(c.mode)
  if(c.mode==='category'&&!Object.keys(c.mapping).length)c.mapping=BrowserEngine.defaultMapping(answers(c));
 }
 function render(){
+ if(Overview.compact()){Overview.refresh();return}
  renderList();renderTargets();const c=configs[current],rows=codeRows(c),isDate=dateModes.includes(c.mode),missing=c.missing_codes||[];
  $('editor').innerHTML=`<h2>${esc(c.source)}</h2><label><input id="include" type="checkbox" ${c.include?'checked':''}> Включить в экспорт</label><div class="row"><label>Имя SPSS<input id="name" value="${esc(c.name)}"></label><label>Уровень измерения${c.mode==='text'?'<input value="Номинальный" disabled>':select('measure',[['nominal','Номинальный'],['ordinal','Порядковый'],['scale','Количественный (Scale)']],c.measure)}</label></div><label>Подпись вопроса<input id="label" value="${esc(c.label)}"></label><label>Способ обработки${select('mode',modes,c.mode)}</label>
  ${isDate?`<div class="row"><label>Формат входящих значений${select('input_format',inputFormats[c.mode],c.input_format)}</label><label>Формат отображения в SPSS${select('date_display',outputFormats[c.mode],c.date_display)}</label></div>`:c.mode==='number'?`<label>Знаков после запятой в SPSS<input id="decimals" type="number" min="0" max="15" value="${esc(c.decimals??2)}"></label>`:''}
@@ -170,7 +171,7 @@ function showIssues(){
  dialog('Исправьте ошибки','Выберите переменную, чтобы открыть её настройки.\n',[action('Вернуться')]);
  for(const [i,msg] of issues){
   $('message').append(action(configs[i].source+' · '+msg,()=>{
-   current=i;$('search').value='';$('only').checked=true;go(1);render();$('editor').parentElement.scrollIntoView()
+   Overview.toggle(false);current=i;$('search').value='';$('only').checked=true;go(1);render();$('editor').parentElement.scrollIntoView()
   }))
  }
 }
@@ -198,23 +199,23 @@ function save(){
  dirty=false;status('Настройки подготовлены')
 }
 $('saveTemplate').onclick=safe(save);
-function replaceSession(next){
+function replaceSession(next,details=''){
  if(!configs.length)return next();
- dialog('Заменить текущие настройки?','Текущая сессия будет заменена. Сохраните настройки, чтобы применить их снова.',
+ dialog('Заменить текущие настройки?','Текущая сессия будет заменена. Сохраните настройки, чтобы применить их снова.'+details,
  [action('Отмена'),action('Сохранить и продолжить',()=>{save();return next()}),action('Заменить',next,true)])
 }
 $('template').onchange=safe(async()=>{
  const f=$('template').files[0];if(!f)return;$('template').value='';
  const doc=JSON.parse(await f.text()),t=Array.isArray(doc)?doc:doc.configs;
- if(!Array.isArray(t)||t.length!==configs.length||t.some((c,i)=>c.source!==configs[i].source))throw Error('Заголовки или порядок столбцов не совпадают с шаблоном.');
- const next=t.map((c,i)=>{
+ const {list,moved}=SurveyBatch.align(t,configs);
+ const next=list.map((c,i)=>{
   const base=configs[i],v={...base,...c,index:i,frequencies:base.frequencies,conflicts:[],custom_binary:false};
   if(!modes.some(m=>m[0]===v.mode)||typeof v.name!=='string'||!Array.isArray(v.missing_codes)||!Array.isArray(v.missing_tokens)||!v.mapping||typeof v.mapping!=='object')throw Error('Некорректная настройка столбца '+(i+1));
   if(!v.include){v.mapping=v.mode==='category'?BrowserEngine.defaultMapping(answers(base)):{};v.value_labels={};v.missing_tokens=[]}
   return v
  });
  if(doc.rules&&(!Array.isArray(doc.rules)||doc.rules.some(r=>!r||typeof r.left!=='string'||typeof r.right!=='string')))throw Error('Проверьте правила в шаблоне.');
- replaceSession(()=>{remember();configs=next;rules=doc.rules||[];$('trim').checked=doc.options?.trim!==false;invalidate(true);refreshLists();render();go(1);status('Настройки применены')})
+ replaceSession(()=>{remember();configs=next;rules=doc.rules||[];$('trim').checked=doc.options?.trim!==false;invalidate(true);refreshLists();render();go(1);status('Настройки применены')},moved.length?'\n\nТочные совпадения по заголовкам. Изменили позицию: '+moved.length+'\n'+moved.join('\n'):'')
 });
 function choose(f){
  if(!f)return;file=f;$('loadError').textContent='';$('fileName').textContent=f.name;
@@ -238,7 +239,7 @@ const readFile=busy('Читаем таблицу',async()=>{
  $('summary').textContent='Анкет: '+d.rows+' · Переменных: '+d.columns;
  $('summary').title=file.name;
  $('checkVars').innerHTML=$('distVars').innerHTML='';
- invalidate(true);dirty=false;refreshLists();render();go(1);status('Данные загружены')
+ Overview.init();invalidate(true);dirty=false;refreshLists();render();go(1);status('Данные загружены')
 });
 $('load').onclick=()=>{if($('sheet').reportValidity()&&$('header').reportValidity())replaceSession(readFile)};
 
