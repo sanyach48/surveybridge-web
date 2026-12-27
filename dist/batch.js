@@ -9,7 +9,8 @@ const SurveyBatch=(()=>{
   const id=/(?:^|[\s/_])(id|ид|идентификатор|e-?mail|телефон|фио|почта)(?:$|[\s/_])/i.test(title);
   const v=n<=60?values(c,trim):[];
   let reason='',group='',label='';
-  if(!n)reason='Пустой столбец';
+  if(c.mode==='checkbox'&&c.group?.trim()){group='check:'+c.group;label=c.group}
+  else if(!n)reason='Пустой столбец';
   else if(other)reason='Другое или уточнение';
   else if(id)reason='Возможный идентификатор';
   else if(c.mode==='checkbox'){
@@ -25,6 +26,9 @@ const SurveyBatch=(()=>{
  }
  function scan(configs,trim){
   const rows=configs.map(c=>classify(c,trim)),groups=new Map();
+  const expected=new Map();
+  configs.forEach(c=>{if(c.mode==='checkbox'&&c.source.includes(' / ')){const key=c.source.split(' / ')[0];if(!expected.has(key))expected.set(key,new Set());expected.get(key).add(c.group||'')}});
+  configs.forEach((c,i)=>{if(c.mode==='checkbox'&&expected.get(c.source.split(' / ')[0])?.size>1&&!rows[i].reason)rows[i].reason='Разные группы одного вопроса'});
   rows.forEach((r,i)=>{
    if(!configs[i].include||!r.group)return;
    if(!groups.has(r.group))groups.set(r.group,{ids:[],label:r.label,type:configs[i].mode});

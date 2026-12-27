@@ -1,6 +1,6 @@
 /* Overview is separate from the selection for the detailed editor. */
 const Overview=(()=>{
- const selected=new Set(),library=new Map(),types=new Map(modes);
+ const selected=chosen,library=new Map(),types=new Map(modes),collapsed=new Set();
  let data,visibleIds=[],anchor=null,compact=false;
  const trim=()=>$('trim').checked;
  const mode=c=>types.get(c.mode)||c.mode;
@@ -19,7 +19,7 @@ const Overview=(()=>{
   $('viewSwitch').scrollIntoView({block:'start'})
  }
  function reset(){filterIds.forEach(id=>$(id).value='');clear()}
- function init(){reset();toggle(configs.length>=20);$('sheetView').scrollTop=0}
+ function init(){collapsed.clear();reset();toggle(configs.length>=20);$('sheetView').scrollTop=0}
  function clear(){selected.clear();anchor=null}
  function count(){
   $('selection').textContent='Показано '+visibleIds.length+' из '+configs.length+' · Выбрано '+selected.size;
@@ -60,10 +60,17 @@ const Overview=(()=>{
   });
   const here=new Set(visibleIds);for(const i of selected)if(!here.has(i))selected.delete(i);
   if(!here.has(anchor))anchor=null;
+  const first=new Map(),groupRows=new Map();
+  if($('foldGroups').checked)for(const i of visibleIds){const c=configs[i];if(c.mode!=='checkbox'||!c.group)continue;if(!first.has(c.group))first.set(c.group,i);if(!groupRows.has(c.group))groupRows.set(c.group,[]);groupRows.get(c.group).push(i)}
+  const ordered=visibleIds.flatMap(i=>{const c=configs[i];return groupRows.has(c.group)&&c.mode==='checkbox'?(first.get(c.group)===i?groupRows.get(c.group):[]):[i]});
+  visibleIds=ordered;
   $('matrix').innerHTML=visibleIds.map(i=>{
    const c=configs[i],r=data.rows[i],err=issues.get(i);
    const mark=!c.include?'Исключена':err?'Ошибка':r.reason||'Без ошибок';
-   return '<tr data-row="'+i+'" class="'+(selected.has(i)?'marked':'')+'">'+
+   const grouped=c.mode==='checkbox'&&groupRows.has(c.group),head=grouped&&first.get(c.group)===i;
+   const heading=head?`<tr class="groupHeading"><td colspan="6"><button class="secondary" data-collapse="${esc(c.group)}">${collapsed.has(c.group)?'▸':'▾'} ${esc(c.group)} · ${groupRows.get(c.group).length} вариантов</button> <button class="secondary" data-pick-group="${esc(c.group)}">Выделить группу</button></td></tr>`:'';
+   if(grouped&&collapsed.has(c.group))return heading;
+   return heading+'<tr data-row="'+i+'" class="'+(selected.has(i)?'marked':'')+'">'+
     '<td><label><input type="checkbox" aria-label="Строка '+(i+1)+'" '+(selected.has(i)?'checked':'')+'>'+(i+1)+'</label></td>'+
     '<td><input type="text" aria-label="Имя переменной '+(i+1)+'" value="'+esc(c.name)+'"></td>'+
     '<td><button type="button" class="question">'+esc(c.source)+'</button></td>'+
@@ -80,6 +87,8 @@ const Overview=(()=>{
   count()
  }
  $('matrix').onclick=e=>{
+  if(e.target.dataset.collapse!==undefined){const g=e.target.dataset.collapse;collapsed.has(g)?collapsed.delete(g):collapsed.add(g);draw();return;}
+  if(e.target.dataset.pickGroup!==undefined){const ids=visibleIds.filter(i=>configs[i].mode==='checkbox'&&configs[i].group===e.target.dataset.pickGroup);ids.forEach(i=>selected.add(i));paint();return;}
   const tr=e.target.closest('tr[data-row]');if(!tr)return;
   const i=+tr.dataset.row;
   if(e.target.matches('button'))return open(i);
@@ -95,7 +104,7 @@ const Overview=(()=>{
   if(!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(s)||/^(all|and|by|eq|ge|gt|le|lt|ne|not|or|to|with)$/i.test(s)||configs.some((x,j)=>j!==i&&x.name.toLowerCase()===s.toLowerCase())){
    e.target.value=c.name;dialog('Проверьте имя','Имя должно быть уникальным и начинаться с латинской буквы. Допускаются до 64 латинских букв, цифр и знак подчёркивания. Служебные слова SPSS исключены.',[action('Понятно')]);return
   }
-  remember();for(const r of rules)for(const side of ['left','right'])if(r[side]===c.name)r[side]=s;
+  remember();renameReferences(c.name,s);
   c.name=s;e.target.value=s;invalidate(true);refreshLists();
   if(issues.size||$('state').value==='error'||$('query').value||e.target.closest('tr').querySelector('.bad'))refresh()
  };
@@ -105,6 +114,13 @@ const Overview=(()=>{
    e.preventDefault();if(next)next.select();else e.target.blur()
   }
  };
+ $('foldGroups').onchange=draw;
+ $('copyFrom').onclick=()=>{const opts=configs.map(c=>[c.index,c.name+' — '+c.source]);dialog('Выберите источник настроек','',[action('Отмена'),action('Открыть карточку',()=>{open(+$('sourceForCopy').value);$('bulkFields').closest('details').open=true;$('bulkFields').scrollIntoView({block:'start'})},true)]);$('message').innerHTML=select('sourceForCopy',opts,current)};
+ $('renameMany').onclick=()=>{const ids=[...selected].sort((a,b)=>a-b);if(!ids.length)return;dialog('Массовое переименование','',[action('Отмена'),action('Предпросмотр',()=>{
+  const prefix=$('renamePrefix').value,start=+$('renameStart').value,names=ids.map((i,j)=>prefix+(start+j));
+  if(!Number.isInteger(start)||start<0||names.some(n=>!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(n))||configs.some((c,i)=>!selected.has(i)&&names.some(n=>n.toLowerCase()===c.name.toLowerCase())))throw Error('Проверьте префикс, номер и уникальность имён.');
+  dialog('Предпросмотр переименования',ids.map((i,j)=>configs[i].name+' → '+names[j]).join('\n'),[action('Отмена'),action('Применить',()=>{remember();const map=new Map(ids.map((i,j)=>[configs[i].name,names[j]]));for(const r of rules)for(const side of ['left','right'])if(map.has(r[side]))r[side]=map.get(r[side]);for(const c of configs)for(const r of c.blankRule?.conditions||[])if(map.has(r.variable))r.variable=map.get(r.variable);ids.forEach((i,j)=>configs[i].name=names[j]);invalidate(true);refreshLists();refresh()},true)]);
+ },true)]);$('message').innerHTML='<label>Префикс<input id="renamePrefix" value="q_"></label><label>Начальный номер<input id="renameStart" type="number" min="0" value="1"></label>'};
  $('pickAll').onclick=()=>{visibleIds.forEach(i=>selected.add(i));paint()};
  $('unpick').onclick=()=>{clear();paint()};
  $('overview').onclick=()=>{toggle(true);refresh()};
@@ -181,7 +197,7 @@ function modify(){
   const op=$('op').value;
   const variants={
    measure:[['nominal','Номинальный'],['ordinal','Порядковый'],['scale','Количественный']],
-   blank:[['missing','Системный пропуск'],['zero','0 — не выбрано']],
+   blank:[['missing','Системный пропуск'],['zero','0 — не выбрано'],['group','Автоматически по группе']],
    include:[['exclude','Исключить'],['include','Включить']],
    type:modes.filter(([m])=>['category','text','number'].includes(m)),
    scale:[...[...library.keys()].map((n,i)=>['L'+i,'Мои шкалы · '+n]),...eligible.map(i=>['Q'+i,configs[i].name+' · '+configs[i].source])]
@@ -215,8 +231,8 @@ function modify(){
       const names={scale:'Количественный',ordinal:'Порядковый',nominal:'Номинальный'};v.measure=param;note=names[c.measure]+' → '+names[param]
      }
      if(op==='blank'){
-      if(c.mode!=='checkbox'||!['missing','zero'].includes(c.blank)||c.missing_codes.map(Number).includes(0))throw Error('Не отметка или есть особый код');
-      v.blank=param;note=param==='zero'?'Пусто → 0':'Пусто → системный пропуск'
+      if(c.mode!=='checkbox'||!['missing','zero','group','conditional'].includes(c.blank)||c.missing_codes.map(Number).includes(0))throw Error('Не отметка или есть особый код');
+      v.blank=param;note=param==='zero'?'Пусто → 0':param==='group'?'Автоматически по группе':'Пусто → системный пропуск'
      }
      if(op==='type'){
       if(!['category','text','number'].includes(c.mode)||r.reason||!r.n||c.missing_codes.length||c.missing_tokens.length||c.blank!=='missing'||Object.keys(c.value_labels||{}).length)throw Error('Особый столбец или настройки пропусков');
@@ -231,7 +247,7 @@ function modify(){
       if(!note)throw Error('Коды уже совпадают')
      }
      if(v.mode===c.mode&&op!=='scale'&&v.include===c.include&&v.measure===c.measure&&v.blank===c.blank)throw Error('Уже настроено');
-     if(v.include)BrowserEngine.transform({configs:[v],options:{trim:trim()}});
+     if(v.include)BrowserEngine.transform({configs:[v],context:configs.map(x=>x===c?v:x),options:{trim:trim()}});
      return {i,v,note}
     }catch(e){return {i,note:e.message.split('\n')[0]}}
    });

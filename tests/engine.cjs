@@ -75,6 +75,30 @@ async function run(){
  const header=Array.from({length:151},(_,i)=>'Col'+i),synthetic=[header,header.map(()=>'---')];for(let i=0;i<666;i++)synthetic.push(header.map((_,j)=>j===0?String(i+1):String(i%5+1)));const markdown=synthetic.map(r=>'|'+r.join('|')+'|').join('\n');
  const full=E.load({name:'synthetic.md',data:Buffer.from(markdown).toString('base64')});assert.equal(full.rows,666);assert.equal(full.columns,151);const fullZip=await E.exportData({configs:full.configs});assert(fullZip.size>10000);
 
+
+ const multiple=excel([['ID','Show','Why / A','Why / B','Why / Другое (укажи свой вариант)','Поле для ввода «Другое»','Why / C'],
+ ['1',1,1,'','Другое','Свой ответ',''],['2',1,'',1,'','',''],['3',0,'','','','',''],['4',1,'','','','',''],['5',0,1,'','','','']]);
+ const mc=multiple.configs;
+ assert.equal(mc[4].mode,'checkbox');assert.equal(mc[5].mode,'text');assert.equal(mc[6].mode,'checkbox');
+ for(const c of mc.filter(c=>c.mode==='checkbox')){c.blank='group';c.setName='$why'}
+ let result=E.transform(multiple);
+ assert.deepEqual(Array.from(result.cols[2].values),[1,0,null,null,1]);
+ assert.deepEqual(Array.from(result.cols[6].values),[0,0,null,null,0]);
+ const rule={join:'all',conditions:[{variable:'q2',op:'eq',value:'1'}],yes:'zero',no:'missing'};
+ for(const c of mc.filter(c=>c.mode==='checkbox')){c.blank='conditional';c.blankRule=rule}
+ result=E.transform(multiple);
+ assert.deepEqual(Array.from(result.cols[2].values),[1,0,null,0,1]);
+ assert.equal(result.warnings.length,1);assert.equal(E.checks({...multiple,kind:'quality'}).rows.some(x=>x[2]==='Фильтр'),true);
+ assert(E.spss(multiple,result).includes('NAME=$why'));
+ assert(E.spss(multiple,result).includes('VARIABLES=q3 q4 q5 q7'));
+ assert.equal(E.template(multiple).version,6);
+ assert.equal(E.template(multiple).configs[2].blankRule.conditions[0].variable,'q2');
+ const grouped=E.distributions({...multiple,selected:['q3'],grouped:true,fields:['count','valid','percent']}).tables[0];
+ assert.equal(grouped.rows.length,5);assert.deepEqual(Array.from(grouped.rows[0]),['A',2,50,50]);
+ assert.deepEqual(Array.from(grouped.rows.at(-1)),['Всего',4,100,100]);
+ mc[2].missing_codes=[0];assert.throws(()=>E.transform(multiple),/рабочие коды/);mc[2].missing_codes=[];
+ console.log('PASS: Other and empty options, auto/conditional missingness, filter warnings, MRSETS and group distributions.');
+
  console.log('PASS: full 666x151, dates/times, missing codes, preview, range/logic/uniformity, frequencies/crosstabs, XLSX/DOCX/ZIP, String 001 and SPSS syntax.');
 }
 run().catch(e=>{console.error(e);process.exit(1)});

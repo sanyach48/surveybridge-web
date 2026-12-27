@@ -43,3 +43,14 @@ dialog{margin:auto;max-width:min(94vw,610px);max-height:86dvh;overflow:auto;colo
 
 #batchError:not(:empty),#scaleError:not(:empty){color:#a32236;margin-top:12px}#message #explain{white-space:pre-wrap}
 body:has(#batch:not([hidden])) main{padding-top:18px}body:has(#batch:not([hidden])) .bar{margin-bottom:10px}body:has(#batch:not([hidden])) #viewSwitch{margin:8px 0 16px}body:has(#batch:not([hidden])) .heading{margin-bottom:10px}#batch .batchHead{margin-bottom:12px}#batch .batchActions{margin:15px 0 10px}#batch #sheetView{margin-top:10px}#message #scaleError{position:sticky;bottom:0;background:white}
+
+.info {position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1px solid #7998c6;border-radius:50%;font-size:12px;color:#2457a5;cursor:help;vertical-align:middle;margin-left:4px;}
+.infoTip {display:none;position:absolute;z-index:20;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);width:min(280px,70vw);background:#193458;color:white;border-radius:8px;padding:10px 12px;font-size:13px;font-weight:normal;line-height:1.45;box-shadow:0 4px 12px #203c5a30;pointer-events:none;}
+.info:hover .infoTip,.info:focus .infoTip {display:block;}
+.bulkFields {display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px 16px;margin:12px 0;}
+.bulkFields label[hidden]{display:none}
+.conditionBox {border:1px solid #d5e0ef;border-radius:10px;padding:12px;margin:12px 0;background:#f4f8fc;}
+.conditionRow {display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:8px;align-items:end;margin:8px 0;}
+.groupHeading td {background:#e8effb;font-weight:600;}
+.groupHeading button {font-size:13px;}
+@media(max-width:900px){.conditionRow{grid-template-columns:1fr 1fr}.infoTip{left:0;transform:none}}
